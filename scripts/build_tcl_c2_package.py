@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import argparse
 import hashlib
 import json
 import os
@@ -16,6 +17,23 @@ ROOT = Path(__file__).resolve().parent.parent
 RES = ROOT / "shell-android/src/main/res"
 ANDROID_SRC = ROOT / "shell-android/src"
 MAX_BYTES = 220_000_000
+
+FLAVORS = {
+    "standard": {
+        "gradle_task": ":shell-android:assembleTvStandardDebug",
+        "apk_dir": "shell-android/build/outputs/apk/tvStandard/debug",
+        "card": ANDROID_SRC / "tvStandard/assets/tcl_launcher_card.png",
+        "label": "咕咕嘎嘎",
+        "tag": "tv-tcl-c2",
+    },
+    "tvbox": {
+        "gradle_task": ":shell-android:assembleTvTvboxDebug",
+        "apk_dir": "shell-android/build/outputs/apk/tvTvbox/debug",
+        "card": ANDROID_SRC / "tvTvbox/assets/tcl_launcher_card.png",
+        "label": "咕咕嘎嘎 TVBox",
+        "tag": "tv-tvbox-tcl-c2",
+    },
+}
 
 CMDTOOLS_URL = "https://dl.google.com/android/repository/commandlinetools-mac-15641748_latest.zip"
 CMTOOLS_REV = "15641748"
@@ -160,8 +178,9 @@ def preflight_source_check():
     if "beidouui_icon" not in tv_manifest or "beidouui_icon" in main_manifest:
         die("beidouui_icon 声明位置不对：应只在 shell-android/src/tv/AndroidManifest.xml，不能进主清单影响手机包")
 
-    if png_size(ANDROID_SRC / "tvStandard/assets/tcl_launcher_card.png") != (306, 196):
-        die("灵控标准卡片尺寸不是 306×196")
+    for key, cfg in FLAVORS.items():
+        if png_size(cfg["card"]) != (306, 196):
+            die(f"灵控 {key} 卡片尺寸不是 306×196: {cfg['card']}")
     if png_size(RES / "mipmap-xhdpi/ic_launcher.png") != (160, 160):
         die("mipmap-xhdpi/ic_launcher.png 尺寸不是 160×160（TV 官方最低尺寸）")
 
@@ -183,49 +202,26 @@ def preflight_source_check():
     gradle_text = (ROOT / "shell-android/build.gradle.kts").read_text()
     if 'manifestPlaceholders["appLabel"] = "咕咕嘎嘎"' not in gradle_text:
         die('build.gradle.kts 的中文 appLabel 不是「咕咕嘎嘎」，请先按 AGENTS.md 恢复中文应用名')
+    if 'manifestPlaceholders["appLabel"] = "咕咕嘎嘎 TVBox"' not in gradle_text:
+        die('build.gradle.kts 的 TVBox appLabel 不是「咕咕嘎嘎 TVBox」，请先按 AGENTS.md 恢复中文应用名')
 
 
-def main():
-    preflight_source_check()
-    java_home = find_java_home()
-    sdk = ensure_sdk(java_home)
-    bt = find_build_tools(sdk)
-    log(f"使用 JDK: {java_home}")
-    log(f"使用 SDK: {sdk} (build-tools {bt.name})")
+def build_flavor(edition, bt, env, dist):
+    cfg = FLAVORS[edition]
+    label = cfg["label"]
+    log(f"开始执行 Gradle {cfg['gradle_task']} ...")
+    run(["node", "scripts/gw.mjs", cfg["gradle_task"]], env=env)
 
-    local_props = ROOT / "local.properties"
-    orig_props = local_props.read_bytes() if local_props.exists() else None
-
-    os.environ["JAVA_HOME"] = str(java_home)
-    os.environ["PATH"] = f"{java_home}/bin:" + os.environ.get("PATH", "")
-    os.environ["ANDROID_HOME"] = str(sdk)
-    os.environ["ANDROID_SDK_ROOT"] = str(sdk)
-
-    env = dict(os.environ)
-    env["GUGAART_GRADLE_JAVA_HOME"] = str(java_home)
-
-    try:
-        log("开始执行 Gradle :shell-android:assembleTvStandardDebug ...")
-        run(["node", "scripts/gw.mjs", ":shell-android:assembleTvStandardDebug"], env=env)
-    finally:
-        if orig_props is None:
-            if local_props.exists():
-                local_props.unlink()
-        else:
-            local_props.write_bytes(orig_props)
-
-    src_apk = ROOT / "shell-android/build/outputs/apk/tvStandard/debug/shell-android-tv-standard-debug.apk"
-    if not src_apk.is_file():
-        die(f"找不到构建产出的 APK: {src_apk}")
-
-    dist = ROOT / "dist"
-    dist.mkdir(exist_ok=True)
-    for old in list(dist.glob("*.apk")) + list(dist.glob("*.idsig")):
-        old.unlink()
+    apk_dir = ROOT / cfg["apk_dir"]
+    candidates = sorted(p for p in apk_dir.glob("*.apk") if not p.name.endswith("-listing.apk"))
+    if len(candidates) != 1:
+        die(f"在 {apk_dir} 下预期只有 1 个 APK，实际找到: {candidates}")
+    src_apk = candidates[0]
 
     with tempfile.TemporaryDirectory() as td:
-        raw_apk = Path(td) / "slim-raw.apk"
-        aligned_apk = Path(td) / "slim-aligned.apk"
+        td = Path(td)
+        raw_apk = td / "slim-raw.apk"
+        aligned_apk = td / "slim-aligned.apk"
         with zipfile.ZipFile(src_apk, "r") as zin, zipfile.ZipFile(raw_apk, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zout:
             for item in zin.infolist():
                 if item.filename.startswith(("lib/x86/", "lib/x86_64/")):
@@ -248,7 +244,7 @@ def main():
             aligned_apk,
         ], capture=True)
 
-        out_apk = dist / "gugaart-tv-tcl-c2-arm-debug.apk"
+        out_apk = dist / f"gugaart-{cfg['tag']}-arm-debug.apk"
         shutil.move(str(aligned_apk), str(out_apk))
 
     verify = run([bt / "apksigner", "verify", "--min-sdk-version", "28", "--verbose", out_apk], capture=True).stdout
@@ -261,8 +257,8 @@ def main():
     ver = m_ver.group(1) if m_ver else "unknown"
     m_pkg = re.search(r"package: name='([^']+)'", badging)
     pkg = m_pkg.group(1) if m_pkg else "unknown"
-    if "application-label:'咕咕嘎嘎'" not in badging:
-        die("打包后的 application-label 不是「咕咕嘎嘎」：\n" + badging[:2000])
+    if f"application-label:'{label}'" not in badging:
+        die(f"打包后的 application-label 不是「{label}」：\n" + badging[:2000])
     native_line = next((l for l in badging.splitlines() if l.startswith("native-code:")), "")
     if "x86" in native_line:
         die("包内仍包含 x86 原生库：" + native_line)
@@ -286,28 +282,71 @@ def main():
             die(f"APK 中混入非 C2 的 webp 图标资源: {bad_webp}")
         card_hash = hashlib.sha256(zf.read("assets/tcl_launcher_card.png")).hexdigest()
 
-    src_card_hash = hashlib.sha256((ANDROID_SRC / "tvStandard/assets/tcl_launcher_card.png").read_bytes()).hexdigest()
+    src_card_hash = hashlib.sha256(cfg["card"].read_bytes()).hexdigest()
     if card_hash != src_card_hash:
         die("APK 内的灵控卡片与源文件不一致")
 
-    final_apk = dist / f"gugaart-{ver}-tv-tcl-c2-arm-debug.apk"
-    out_apk.rename(final_apk)
+    final_apk = dist / f"gugaart-{ver}-{cfg['tag']}-arm-debug.apk"
+    out_apk.replace(final_apk)
     for idsig in final_apk.parent.glob(final_apk.name + ".idsig"):
         idsig.unlink()
 
     summary = {
+        "edition": edition,
         "apk": str(final_apk),
         "versionName": ver,
         "packageName": pkg,
         "sizeBytes": size_bytes,
         "sizeMB": round(size_bytes / 1e6, 2),
         "sizeMiB": round(size_bytes / 1048576, 2),
-        "label": "咕咕嘎嘎",
+        "label": label,
         "signatureScheme": "v2 (debug)",
         "abi": ["arm64-v8a", "armeabi-v7a"],
         "allChecksPassed": True,
     }
     log("BUILD_AND_VERIFY_OK " + json.dumps(summary, ensure_ascii=False))
+    return summary
+
+
+def main():
+    parser = argparse.ArgumentParser(description="构建并校验适配 TCL 灵控桌面的 C2 电视精简包（默认 TVBox 版）")
+    parser.add_argument("edition", nargs="?", default="tvbox", choices=["tvbox", "standard", "both"],
+                        help="打包版本：tvbox（默认）、standard 或 both（两个都打）")
+    args = parser.parse_args()
+    editions = ["tvbox", "standard"] if args.edition == "both" else [args.edition]
+
+    preflight_source_check()
+    java_home = find_java_home()
+    sdk = ensure_sdk(java_home)
+    bt = find_build_tools(sdk)
+    log(f"使用 JDK: {java_home}")
+    log(f"使用 SDK: {sdk} (build-tools {bt.name})")
+
+    local_props = ROOT / "local.properties"
+    orig_props = local_props.read_bytes() if local_props.exists() else None
+
+    os.environ["JAVA_HOME"] = str(java_home)
+    os.environ["PATH"] = f"{java_home}/bin:" + os.environ.get("PATH", "")
+    os.environ["ANDROID_HOME"] = str(sdk)
+    os.environ["ANDROID_SDK_ROOT"] = str(sdk)
+
+    env = dict(os.environ)
+    env["GUGAART_GRADLE_JAVA_HOME"] = str(java_home)
+
+    dist = ROOT / "dist"
+    dist.mkdir(exist_ok=True)
+    for old in list(dist.glob("*.apk")) + list(dist.glob("*.idsig")):
+        old.unlink()
+
+    try:
+        for edition in editions:
+            build_flavor(edition, bt, env, dist)
+    finally:
+        if orig_props is None:
+            if local_props.exists():
+                local_props.unlink()
+        else:
+            local_props.write_bytes(orig_props)
 
 
 if __name__ == "__main__":

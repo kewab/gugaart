@@ -6,7 +6,7 @@
 
 当用户说出 **「合并上游并打包」**（或明确要求合并上游最新代码并打出 TCL 电视包）时，无需再逐项询问，直接按本流程执行到底。
 
-**预期产物**：适配 TCL 85T7G **灵控桌面** 的电视标准版（`tvStandard`）轻量安装包，放在 `dist/`，大小严格小于 `220,000,000` 字节（通常约 `135 MB`），保留用户选定的 **C2「荧光青柠 · 声波与喙」扁平几何图标**、灵控全幅卡片和中文应用名「咕咕嘎嘎」。
+**预期产物**：适配 TCL 85T7G **灵控桌面** 的轻量安装包，放在 `dist/`，大小严格小于 `220,000,000` 字节（通常约 `135 MB`），保留用户选定的 **C2「荧光青柠 · 声波与喙」扁平几何图标**、灵控全幅卡片和中文应用名。打包脚本默认打出 **TVBox 版（`tvTvbox`）**，应用名为「咕咕嘎嘎 TVBox」；需要电视标准版（`tvStandard`，「咕咕嘎嘎」）时传 `standard`，或传 `both` 两个一起打。
 
 ### 1. 拉取合并上游
 
@@ -53,21 +53,23 @@
 
 ### 4. 执行一键构建脚本
 
-源码合并提交完成后、工作区无未提交源码改动时运行：
+源码合并提交完成后、工作区无未提交源码改动时运行（默认打 TVBox 版）：
 
 ```bash
-python3 scripts/build_tcl_c2_package.py
+python3 scripts/build_tcl_c2_package.py            # 默认：tvbox（TVBox 版）
+python3 scripts/build_tcl_c2_package.py standard   # 标准版
+python3 scripts/build_tcl_c2_package.py both       # 两个版本都打
 ```
 
-脚本会自检 C2 资源与中文应用名，自动准备临时 Android SDK（`/tmp/guga-android-sdk`，若 Mac 重启被清空会自动下载最小组件）并使用 `scripts/gw.mjs` 打 `assembleTvStandardDebug`，随后自动：
+脚本会自检 C2 资源与中文应用名，自动准备临时 Android SDK（`/tmp/guga-android-sdk`，若 Mac 重启被清空会自动下载最小组件）并使用 `scripts/gw.mjs` 打对应 flavor（默认 `assembleTvTvboxDebug`，标准版 `assembleTvStandardDebug`），随后自动：
 - 只剔除 APK 内的 `lib/x86/` 与 `lib/x86_64/`（保留 `arm64-v8a` + `armeabi-v7a`，不改项目 `build.gradle.kts` 的 ABI 配置），压到约 135 MB；
 - `zipalign -f 4` 对齐、使用本机 Debug 证书纯 **v2** 签名（关闭 v1/v3/v4 和 `.idsig` 附带文件）；
-- 逐项验证签名、对齐、压缩完整性、`application-label` 为「咕咕嘎嘎」、`beidouui_icon` 存在、包内无冲突 `.webp` 图标、卡片哈希一致且小于 `220,000,000` 字节；
-- 只保留一个成品 APK 在 `dist/`（文件名 `gugaart-<versionName>-tv-tcl-c2-arm-debug.apk`），并恢复执行前的 `local.properties`（原本没有则删除），保证工作区干净。
+- 逐项验证签名、对齐、压缩完整性、`application-label`（TVBox 为「咕咕嘎嘎 TVBox」，标准版为「咕咕嘎嘎」）、`beidouui_icon` 存在、包内无冲突 `.webp` 图标、对应 `src/tvTvbox` 或 `src/tvStandard` 卡片哈希一致且小于 `220,000,000` 字节；
+- 清理旧 APK 后把成品放进 `dist/`（默认单版本只保留一个成品 APK：TVBox 文件名为 `gugaart-<versionName>-tv-tvbox-tcl-c2-arm-debug.apk`，标准版为 `gugaart-<versionName>-tv-tcl-c2-arm-debug.apk`；`both` 时保留这两个），并恢复执行前的 `local.properties`（原本没有则删除），保证工作区干净。
 
 ### 5. 汇报
 
-- 给出 `dist/` 成品 APK 路径、精确大小（MB 和字节数）、版本号、包名（`.debug` 包可与电视正式版共存；同证书同包名后续可直接覆盖升级）。
+- 给出 `dist/` 成品 APK 路径、精确大小（MB 和字节数）、版本号、包名（`.debug` 包可与电视正式版共存；同证书同包名后续可直接覆盖升级）。若用户要通过手机下载 APK，注意 Kimi Code Remote Control 手机端无法直接用 `file://` 下载本机大文件；同 Wi-Fi 下用 `python3 scripts/serve_dist_temp.py` 共享 `dist/`（默认端口 `18080`、20 分钟自动退出、重复启动只保留最新实例），把输出的 `http://<局域网IP>:18080/<文件名>` 发给用户，下完也可用 TaskStop 提前关闭。
 - 简述本次上游更新内容、是否发生冲突以及如何保留了 C2 图标与中文应用名。完成后不要擅自推送远程。
 
 ---
