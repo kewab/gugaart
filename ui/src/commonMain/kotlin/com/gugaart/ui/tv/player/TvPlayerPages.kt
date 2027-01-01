@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -34,14 +35,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -158,9 +157,7 @@ internal fun BoxScope.TvSkipPill(label: String, raised: Boolean, reach: com.guga
 
 
 @Composable
-internal fun TvPlayerNext(play: PlaySession, snap: PlayerSnapshot, art: Art, live: Boolean, duration: Double, engine: @Composable (Modifier) -> Unit, onStay: () -> Unit) {
-    val clock by play.controller.clock.collectAsState()
-    val position = clock.positionMs
+internal fun TvPlayerNext(play: PlaySession, snap: PlayerSnapshot, art: Art) {
     val g = LocalGraph.current
     val colors = Guga.colors
     val next = snap.next
@@ -176,24 +173,24 @@ internal fun TvPlayerNext(play: PlaySession, snap: PlayerSnapshot, art: Art, liv
 
     val behind = remember(face, wide != null) { if (wide != null) setOfNotNull(face.backdrop) else setOfNotNull(face.backdrop, face.poster) }
     val picture = rememberNextPicture(snap, face, behind)
-    val similar = if (live) emptyList() else com.gugaart.ui.player.rememberEndedSimilar(snap)
-    LaunchedEffect(next?.id, live) { g.focus.awaitRequest("next-play") }
+    val similar = com.gugaart.ui.player.rememberEndedSimilar(snap)
+    LaunchedEffect(next?.id) { g.focus.awaitRequest("next-play") }
 
-    val sleepEnded = if (live) false else com.gugaart.ui.player.rememberSleepEnded(play)
-    androidx.compose.runtime.DisposableEffect(play, live) { onDispose { if (!live) play.clearSleepEnded() } }
+    val sleepEnded = com.gugaart.ui.player.rememberSleepEnded(play)
+    androidx.compose.runtime.DisposableEffect(play) { onDispose { play.clearSleepEnded() } }
     val again: @Composable () -> Unit = {
         val go = { play.play() }
         TvActionButton("next-again", com.gugaart.ui.player.replayLabel(play), go, Modifier.playKey(go), icon = GuguIcon.RotateCcw)
     }
-    Box(Modifier.fillMaxSize().testTag(if (live) "tv-player-next-live" else "tv-player-ended")) {
+    Box(Modifier.fillMaxSize().testTag("tv-player-ended")) {
         ReopeningPicture(play)
-        Canvas(Modifier.fillMaxSize().liveHole(live).testTag(if (wide != null) "tv-next-wide" else if (rim != null) "tv-next-stand" else "tv-next-bare")) {
+        Canvas(Modifier.fillMaxSize().testTag(if (wide != null) "tv-next-wide" else if (rim != null) "tv-next-stand" else "tv-next-bare")) {
             val p = colors.paper
             drawRect(p)
             if (face.backdrop == null && face.poster == null) hatch(colors.line.copy(alpha = 0.06f), 9.dp.toPx(), 1.dp.toPx())
             if (stand != null && rim != null) {
                 val k = size.width / 1920f
-                val at = FrostStand.frame(rim.part.width, rim.part.height, if (live) TvPlayerSpec.NEXT_STAND else TvDetailSpec.STAND)
+                val at = FrostStand.frame(rim.part.width, rim.part.height, TvDetailSpec.STAND)
                 drawStanding(stand, rim, Rect(at.left * k, at.top * k, at.right * k, at.bottom * k), if (wide == null) 1f else 1f - wideUp.value)
             }
 
@@ -205,10 +202,6 @@ internal fun TvPlayerNext(play: PlaySession, snap: PlayerSnapshot, art: Art, liv
             drawRect(Brush.verticalGradient(0f to p.copy(alpha = 0.5f), 0.30f to Color.Transparent, 1f to p.copy(alpha = 0.85f)), alpha = up)
         }
 
-        if (live) Column(Modifier.align(Alignment.TopEnd).padding(end = TvPlayerSpec.WINDOW_END, top = TvPlayerSpec.WINDOW_TOP).width(TvPlayerSpec.WINDOW_W)) {
-            Box(Modifier.width(TvPlayerSpec.WINDOW_W).height(TvPlayerSpec.WINDOW_H).border(1.dp, colors.line).clipToBounds()) { engine(Modifier.matchParentSize()) }
-            BasicText("片尾 · 播放中　${Rules.clock(position.toLong())} / ${Rules.clock(duration.toLong())}", Modifier.padding(top = 10.dp), style = Guga.song(21.sp, color = colors.dim), maxLines = 1)
-        }
         val shot = picture.image
         val kind = picture.kind
         if (next != null && shot != null && kind != null) Column(
@@ -224,7 +217,7 @@ internal fun TvPlayerNext(play: PlaySession, snap: PlayerSnapshot, art: Art, liv
 
                 val said = com.gugaart.ui.player.episodeLines(next.indexNumber, next.name)
 
-                val asking = snap.stillWatching && !live
+                val asking = snap.stillWatching
                 BasicText(
                     when {
                         asking -> "继续观看？· STILL WATCHING"
@@ -237,8 +230,7 @@ internal fun TvPlayerNext(play: PlaySession, snap: PlayerSnapshot, art: Art, liv
                 val lead = tvFirstSentence(Rules.cleanOverview(next.overview), 96)
                 if (lead.isNotEmpty()) BasicText(lead, Modifier.padding(top = 20.dp).width(980.dp).testTag("tv-next-lead"), style = Guga.song(28.sp, FontWeight.SemiBold, lineHeight = 43.sp), maxLines = 2, overflow = TextOverflow.Ellipsis)
 
-                val left = if (live) com.gugaart.ui.player.rememberNextCountdown(play, snap, { play.controller.clock.value.positionMs }, duration) else null
-                val keys = listOfNotNull("next-play", "next-cancel".takeIf { live }, "next-exit", "next-again".takeIf { !live && !asking })
+                val keys = listOfNotNull("next-play", "next-exit", "next-again".takeIf { !asking })
                 TvGroup("next", keys, default = "next-play")
                 Row(Modifier.padding(top = NEXT_AIR), horizontalArrangement = Arrangement.spacedBy(TvFocusSpec.BUTTON_GAP)) {
                     if (asking) {
@@ -250,10 +242,9 @@ internal fun TvPlayerNext(play: PlaySession, snap: PlayerSnapshot, art: Art, liv
                         }, icon = GuguIcon.ChevronLeft)
                     } else {
                         val go = { play.next() }
-                        TvActionButton("next-play", com.gugaart.ui.player.nextButtonLabel(left), go, Modifier.playKey(go), icon = GuguIcon.Play, primary = true, default = true)
-                        if (live) TvActionButton("next-cancel", "取消", onStay)
+                        TvActionButton("next-play", "下一集", go, Modifier.playKey(go), icon = GuguIcon.Play, primary = true, default = true)
                         TvActionButton("next-exit", "返回详情", play.exit, icon = GuguIcon.ChevronLeft)
-                        if (!live) again()
+                        again()
                     }
                 }
             } else {
@@ -273,10 +264,22 @@ internal fun TvPlayerNext(play: PlaySession, snap: PlayerSnapshot, art: Art, liv
 }
 
 
-private fun Modifier.liveHole(live: Boolean): Modifier = if (!live) this else drawWithContent {
-    val right = size.width - TvPlayerSpec.WINDOW_END.toPx()
-    val top = TvPlayerSpec.WINDOW_TOP.toPx()
-    clipRect(right - TvPlayerSpec.WINDOW_W.toPx(), top, right, top + TvPlayerSpec.WINDOW_H.toPx(), ClipOp.Difference) { this@drawWithContent.drawContent() }
+@Composable
+internal fun TvNextCountdownHint(play: PlaySession, snap: PlayerSnapshot, duration: Double, modifier: Modifier = Modifier) {
+    if (snap.next == null) return
+    val colors = Guga.colors
+    val left = com.gugaart.ui.player.rememberNextCountdown(play, snap, { play.controller.clock.value.positionMs }, duration)
+    val label = left?.let { "下一集 · $it 秒" } ?: "下一集"
+    BasicText(
+        label,
+        modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(TvPlayerSpec.DARK.copy(alpha = 0.32f))
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .testTag("tv-next-countdown"),
+        style = Guga.song(22.sp, FontWeight.Normal, colors.ink.copy(alpha = 0.72f)),
+        maxLines = 1,
+    )
 }
 
 

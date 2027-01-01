@@ -34,7 +34,6 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -126,12 +125,10 @@ object TvPlayerSpec {
     val WINDOW_H = 270.dp
 
     val WINDOW_END = 96.dp
-    val WINDOW_TOP = 60.dp
 
     val NEXT_TOP = 440.dp
     val NEXT_TALL = 420.dp
 
-    val NEXT_STAND = Rect(1344f, 404f, 1824f, 1034f)
     val DARK = Color(0xFF050504)
 
 
@@ -213,7 +210,6 @@ fun TvPlayerScreen(play: PlaySession, danmaku: PlayerDanmaku, slots: PlayerSlots
     LocalPlayerPanelDriver.current?.let { driver -> LaunchedEffect(driver.value) { side.open(TvPanelItem.of(driver.value)) } }
     var osd by remember { mutableStateOf(preset.playerControls) }
     var dismissedSkip by remember(snap.itemId) { mutableStateOf<String?>(null) }
-    var dismissedNext by remember(snap.itemId) { mutableStateOf(false) }
 
     var retried by remember(snap.itemId) { mutableStateOf(0) }
     LaunchedEffect(snap.phase) { if (snap.phase == PlayPhase.Ready) retried = 0 }
@@ -330,14 +326,8 @@ fun TvPlayerScreen(play: PlaySession, danmaku: PlayerDanmaku, slots: PlayerSlots
     val ended = over.up
 
     val sameItem = snap.switching == null || wait.kind == WaitKind.Recovering
-    val credits = snap.autoNext != AutoNextState.Idle && snap.next != null && !dismissedNext && snap.phase == PlayPhase.Ready && sameItem && !ended
-    val skip = snap.skip?.takeIf { snap.phase == PlayPhase.Ready && panel == null && dismissedSkip != it.kind.name && !changing && !credits && !ended }
-
-    val stayInCredits = {
-        dismissedNext = true
-        dismissedSkip = snap.skip?.kind?.name ?: dismissedSkip
-        controller.cancelAutoNext()
-    }
+    val countingCard = snap.autoNext == AutoNextState.Counting && snap.next != null && snap.phase == PlayPhase.Ready && sameItem && !ended
+    val skip = snap.skip?.takeIf { snap.phase == PlayPhase.Ready && panel == null && dismissedSkip != it.kind.name && !changing && !countingCard && !ended }
 
     LaunchedEffect(danmaku.asksChoice, snap.itemId) { com.gugaart.ui.player.DanmakuPickerBoard.settle(danmaku, snap.itemId) }
     LaunchedEffect(danmaku.state.phase, danmaku.state.title, snap.itemId, com.gugaart.ui.player.DanmakuSeasonGuard.known(snap.itemId)) { com.gugaart.ui.player.DanmakuSeasonGuard.check(danmaku, snap.itemId) }
@@ -380,9 +370,9 @@ fun TvPlayerScreen(play: PlaySession, danmaku: PlayerDanmaku, slots: PlayerSlots
     }
     val rows = panelRows.rows
     val stripOpen = side.strip && (eps != null || panelRows.grid != null)
-    val showOsd = osd && panel == null && !credits && skip == null && !stripOpen && !pickOpen && !subOpen && wait.kind != WaitKind.Opening
+    val showOsd = osd && panel == null && skip == null && !stripOpen && !pickOpen && !subOpen && wait.kind != WaitKind.Opening
 
-    val canSkipLine = waitShown.canSkip && !stripOpen && !pickOpen && !subOpen && !credits && !seekShown && snap.phase != PlayPhase.Error && !ended
+    val canSkipLine = waitShown.canSkip && !stripOpen && !pickOpen && !subOpen && !seekShown && snap.phase != PlayPhase.Error && !ended
     val skipLine: () -> Unit = { com.gugaart.ui.tvbox.skipTvBoxLine(play) }
 
 
@@ -447,7 +437,7 @@ fun TvPlayerScreen(play: PlaySession, danmaku: PlayerDanmaku, slots: PlayerSlots
 
     TvMenuKey {
         when {
-            snap.phase == PlayPhase.Error || ended || credits -> if (side.row != null) closePanel()
+            snap.phase == PlayPhase.Error || ended -> if (side.row != null) closePanel()
             subOpen || pickOpen -> return@TvMenuKey false
             stripOpen || panel != null -> closePanel()
             else -> {
@@ -477,17 +467,13 @@ fun TvPlayerScreen(play: PlaySession, danmaku: PlayerDanmaku, slots: PlayerSlots
 
 
     val osdBack = showOsd && snap.phase != PlayPhase.Error && !ended && !(snap.paused && snap.phase == PlayPhase.Ready && !changing)
-    DisposableEffect(typing, panel, side.page, osdBack, showOsd && picking, skip != null, credits, stripOpen, pickOpen, pickEditing, subOpen, subEditing, subExpanded) {
+    DisposableEffect(typing, panel, side.page, osdBack, showOsd && picking, skip != null, stripOpen, pickOpen, pickEditing, subOpen, subEditing, subExpanded) {
         val un = when {
             typing -> back.push {
                 zap.clearDigits()
                 true
             }
 
-            credits -> back.push {
-                stayInCredits()
-                true
-            }
             subOpen -> back.push {
                 when {
 
@@ -545,7 +531,7 @@ fun TvPlayerScreen(play: PlaySession, danmaku: PlayerDanmaku, slots: PlayerSlots
     val skipOffered = remember { booleanArrayOf(false) }
 
     val stripTurned = remember { booleanArrayOf(false) }
-    LaunchedEffect(panel != null, side.page, showOsd, skip != null, credits, snap.phase, ended, stripOpen, pickOpen, subOpen) {
+    LaunchedEffect(panel != null, side.page, showOsd, skip != null, snap.phase, ended, stripOpen, pickOpen, subOpen) {
         if (!stripOpen) stripTurned[0] = false
         when {
 
@@ -554,7 +540,7 @@ fun TvPlayerScreen(play: PlaySession, danmaku: PlayerDanmaku, slots: PlayerSlots
 
                 if (!g.focus.request(it)) groups.enterWhenReady("error", g.focus)
             }
-            ended || credits -> Unit
+            ended -> Unit
             subOpen -> {
                 side.close()
                 groups.enterWhenReady("sbs", g.focus)
@@ -839,7 +825,7 @@ fun TvPlayerScreen(play: PlaySession, danmaku: PlayerDanmaku, slots: PlayerSlots
             return@onKey true
         }
 
-        if (down && zap != null && (phase == PlayPhase.Error && side.page == null || !credits && !subOpen && !pickOpen)) {
+        if (down && zap != null && (phase == PlayPhase.Error && side.page == null || !subOpen && !pickOpen)) {
             val free = phase == PlayPhase.Error || ended || !showOsd && panel == null && side.page == null && !stripOpen && skip == null
             val across = e.key == Key.DirectionLeft || e.key == Key.DirectionRight
             if (!((phase == PlayPhase.Error || ended) && across) && zap.key(e.key, free)) return@onKey true
@@ -850,7 +836,7 @@ fun TvPlayerScreen(play: PlaySession, danmaku: PlayerDanmaku, slots: PlayerSlots
             if (dir != null && down) side.lines.move(dir)
             return@onKey dir != null
         }
-        if (phase == PlayPhase.Error || ended || credits) {
+        if (phase == PlayPhase.Error || ended) {
             return@onKey if (dir != null && down) groups.move(dir, g.focus) || true else dir != null
         }
         if (down && dir == null && !ok && !changing && (subOpen && !subEditing || pickOpen && !pickEditing) && mediaKey(e)) return@onKey true
@@ -988,7 +974,7 @@ fun TvPlayerScreen(play: PlaySession, danmaku: PlayerDanmaku, slots: PlayerSlots
                     })
                     if (side.page == TvPanelItem.Line) TvErrorLines(panelRows, side)
                 }
-                ended || credits -> TvPlayerNext(play, if (ended) over.snap else snap, if (ended) over.art else art, live = credits, duration = duration, engine = { m -> if (credits) Picture(play, snap, danmaku, slots, m, dim = 0f, danmakuTop = 0.dp, duration = duration) }, onStay = stayInCredits)
+                ended -> TvPlayerNext(play, over.snap, over.art)
                 else -> {
 
 
@@ -1051,6 +1037,13 @@ fun TvPlayerScreen(play: PlaySession, danmaku: PlayerDanmaku, slots: PlayerSlots
 
                             Fading(skip != null, Modifier.align(Alignment.BottomEnd)) { if (skip != null) TvSkipPill(skip.label, raised = seekShown, reach = com.gugaart.ui.player.rememberSubtitleReach(play, snap)) { play.skip() } }
 
+                            val nextHintBottom by androidx.compose.animation.core.animateDpAsState(
+                                targetValue = if (showOsd || seekShown) TvOsdSpec.BAR_BOTTOM + TvOsdSpec.BAR_H + 16.dp else TvPlayerSpec.INSET,
+                                animationSpec = androidx.compose.animation.core.tween(220),
+                                label = "next-hint-bottom",
+                            )
+                            if (countingCard) TvNextCountdownHint(play, snap, duration, modifier = Modifier.align(Alignment.BottomEnd).padding(end = 96.dp, bottom = nextHintBottom))
+
                             TvPlayerOpening(play, snap, openingArt(snap.itemId, art), waitShown, resumeMs, speed, onSkip = skipLine, onLines = openLines, up = waitShown.kind == WaitKind.Opening)
                         }
                     }
@@ -1063,21 +1056,21 @@ fun TvPlayerScreen(play: PlaySession, danmaku: PlayerDanmaku, slots: PlayerSlots
                     style = Guga.song(28.sp, androidx.compose.ui.text.font.FontWeight.Bold, Guga.colors.ink),
                 )
             }
-            Fading(holdDir != 0 && (subOpen || pickOpen || stripOpen) && snap.phase == PlayPhase.Ready && !credits, Modifier.align(Alignment.TopEnd)) { TvSeekNote(holdFrom) { holdTo } }
+            Fading(holdDir != 0 && (subOpen || pickOpen || stripOpen) && snap.phase == PlayPhase.Ready, Modifier.align(Alignment.TopEnd)) { TvSeekNote(holdFrom) { holdTo } }
             val noteLeft = if (subOpen) TvSubtitleSearchSpec.WIDTH + 48.dp else if (pickOpen) TvDanmakuPickerSpec.WIDTH + 48.dp else if (panel != null) TvPlayerSpec.INSET + 96.dp else 96.dp
 
             if (zap != null) TvLiveBanner(zap, bare, if (ended) TvPlayerSpec.LIVE_ENDED_LEFT else noteLeft, if (ended) 60.dp else if (showOsd) 200.dp else if (panel != null) TvPlayerSpec.INSET + 60.dp else 60.dp, Modifier.align(Alignment.TopStart))
 
 
             TvPlayerNotice(
-                play, controls = showOsd, on = !seekShown && snap.phase != PlayPhase.Error && !ended && !credits,
+                play, controls = showOsd, on = !seekShown && snap.phase != PlayPhase.Error && !ended,
                 opening = waitShown.kind == WaitKind.Opening,
                 left = noteLeft,
 
                 top = if (panel != null) TvPlayerSpec.INSET + 272.dp else if (zap != null) TvPlayerSpec.LIVE_NOTICE_TOP else 272.dp,
             )
 
-            TvRestLayer(rest, still = snap.paused && snap.phase == PlayPhase.Ready && !changing && !credits && panel == null && side.page == null && !stripOpen && !subOpen && !pickOpen, picking = picking)
+            TvRestLayer(rest, still = snap.paused && snap.phase == PlayPhase.Ready && !changing && panel == null && side.page == null && !stripOpen && !subOpen && !pickOpen, picking = picking)
         }
     }
 }
