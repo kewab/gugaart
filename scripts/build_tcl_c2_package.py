@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 import argparse
+import datetime
 import hashlib
 import json
 import os
 import re
 import shutil
+import socket
 import struct
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -25,6 +28,7 @@ FLAVORS = {
         "card": ANDROID_SRC / "tvStandard/assets/tcl_launcher_card.png",
         "label": "咕咕嘎嘎",
         "tag": "tv-tcl-c2",
+        "asset_key": "android-tv",
     },
     "tvbox": {
         "gradle_task": ":shell-android:assembleTvTvboxDebug",
@@ -32,11 +36,80 @@ FLAVORS = {
         "card": ANDROID_SRC / "tvTvbox/assets/tcl_launcher_card.png",
         "label": "咕咕嘎嘎 TVBox",
         "tag": "tv-tvbox-tcl-c2",
+        "asset_key": "android-tv-tvbox",
     },
 }
 
 CMDTOOLS_URL = "https://dl.google.com/android/repository/commandlinetools-mac-15641748_latest.zip"
 CMTOOLS_REV = "15641748"
+
+LAN_STATE_DIR = Path.home() / ".gugaart-lan-update"
+LAN_SERVER_LOG = Path("/tmp/gugaart-serve-dist.log")
+LAN_SIGNER_JAVA = r"""
+import java.nio.file.*;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.security.*;
+import java.security.spec.*;
+import java.util.*;
+
+public class LanEd25519Tool {
+    public static void main(String[] args) throws Exception {
+        String mode = args[0];
+        Path keyFile = Path.of(args[1]);
+        Path pubFile = Path.of(args[2]);
+        KeyFactory kf = KeyFactory.getInstance("Ed25519");
+
+        if (mode.equals("ensure") || mode.equals("sign")) {
+            if (!Files.exists(keyFile) || !Files.exists(pubFile)) {
+                if (!mode.equals("ensure")) throw new IllegalStateException("keypair missing");
+                Files.createDirectories(keyFile.getParent());
+                KeyPair kp = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
+                Files.writeString(keyFile, Base64.getEncoder().encodeToString(kp.getPrivate().getEncoded()));
+                Files.writeString(pubFile, Base64.getEncoder().encodeToString(kp.getPublic().getEncoded()));
+                try {
+                    Files.setPosixFilePermissions(keyFile, PosixFilePermissions.fromString("rw-------"));
+                } catch (Exception ignored) {}
+            }
+        }
+
+        byte[] pkcs8 = Base64.getDecoder().decode(Files.readString(keyFile).trim());
+        byte[] x509 = Base64.getDecoder().decode(Files.readString(pubFile).trim());
+        PrivateKey priv = kf.generatePrivate(new PKCS8EncodedKeySpec(pkcs8));
+        PublicKey pub = kf.generatePublic(new X509EncodedKeySpec(x509));
+        byte[] rawPub = Arrays.copyOfRange(pub.getEncoded(), pub.getEncoded().length - 32, pub.getEncoded().length);
+
+        if (mode.equals("ensure")) {
+            Signature probe = Signature.getInstance("Ed25519");
+            probe.initSign(priv);
+            probe.update(new byte[]{7, 7, 7});
+            byte[] s = probe.sign();
+            probe.initVerify(pub);
+            probe.update(new byte[]{7, 7, 7});
+            if (!probe.verify(s)) throw new IllegalStateException("keypair mismatch");
+            System.out.println(Base64.getEncoder().encodeToString(rawPub));
+            return;
+        }
+
+        if (mode.equals("sign")) {
+            byte[] payload = Files.readAllBytes(Path.of(args[3]));
+            Signature sig = Signature.getInstance("Ed25519");
+            sig.initSign(priv);
+            sig.update(payload);
+            byte[] signature = sig.sign();
+
+            Signature ver = Signature.getInstance("Ed25519");
+            ver.initVerify(pub);
+            ver.update(payload);
+            if (!ver.verify(signature)) throw new IllegalStateException("self signature verification failed");
+
+            System.out.println(Base64.getEncoder().encodeToString(rawPub));
+            System.out.println(Base64.getEncoder().encodeToString(signature));
+            return;
+        }
+        throw new IllegalArgumentException("unknown mode: " + mode);
+    }
+}
+"""
 
 
 def log(msg):
@@ -206,11 +279,156 @@ def preflight_source_check():
         die('build.gradle.kts 的 TVBox appLabel 不是「咕咕嘎嘎 TVBox」，请先按 AGENTS.md 恢复中文应用名')
 
 
-def build_flavor(edition, bt, env, dist):
+def lan_ip():
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("192.0.2.1", 80))
+        return s.getsockname()[0]
+    except OSError:
+        return "127.0.0.1"
+    finally:
+        s.close()
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(4 * 1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def ensure_lan_signer(java_home):
+    LAN_STATE_DIR.mkdir(parents=True, exist_ok=True)
+    signer = LAN_STATE_DIR / "LanEd25519Tool.java"
+    signer.write_text(LAN_SIGNER_JAVA, encoding="utf-8")
+    key_file = LAN_STATE_DIR / "ed25519-private.key"
+    pub_file = LAN_STATE_DIR / "ed25519-public.key"
+    java_bin = Path(java_home) / "bin/java"
+    r = run([java_bin, signer, "ensure", key_file, pub_file], capture=True)
+    try:
+        key_file.chmod(0o600)
+    except OSError:
+        pass
+    pub_b64 = r.stdout.strip().splitlines()[-1].strip()
+    if len(pub_b64) < 40:
+        die(f"生成局域网更新公钥失败: {r.stdout} {r.stderr}")
+    return signer, pub_b64
+
+
+def next_version_code():
+    props = (ROOT / "gradle.properties").read_text(encoding="utf-8")
+    m = re.search(r"^gugaart\.version\s*=\s*(\d+)\.(\d+)\.(\d+)", props, re.M)
+    if not m:
+        die("gradle.properties 缺少有效的 gugaart.version")
+    a, b, c = (int(x) for x in m.groups())
+    base_code = a * 10000 + b * 100 + c
+    state_file = LAN_STATE_DIR / "version-code.json"
+    last = 0
+    if state_file.is_file():
+        try:
+            last = int(json.loads(state_file.read_text(encoding="utf-8")).get("last", 0))
+        except Exception:
+            last = 0
+    code = max(base_code + 1, last + 1)
+    state_file.write_text(json.dumps({"last": code}), encoding="utf-8")
+    return code
+
+
+def write_lan_update_manifest(dist, summaries, version_code, java_home, signer):
+    v1_dir = dist / "v1"
+    if v1_dir.exists():
+        shutil.rmtree(v1_dir)
+    files_dir = v1_dir / "files"
+    manifest_dir = v1_dir / "manifest"
+    files_dir.mkdir(parents=True)
+    manifest_dir.mkdir(parents=True)
+
+    assets = {}
+    for s in summaries:
+        apk_path = Path(s["apk"])
+        link = files_dir / apk_path.name
+        try:
+            os.link(apk_path, link)
+        except OSError:
+            shutil.copy2(apk_path, link)
+        assets[s["assetKey"]] = {
+            "path": apk_path.name,
+            "sha256": s["sha256"],
+            "size": s["sizeBytes"],
+        }
+
+    version_name = summaries[0]["versionName"]
+    notes = f"局域网构建包（构建号 {version_code}）\n包含本机最新源码与 C2 灵控适配，与旧版数据兼容。"
+    payload_obj = {
+        "channel": "stable",
+        "version": version_name,
+        "versionCode": version_code,
+        "minVersionCode": 0,
+        "rolloutPercent": 100,
+        "notes": notes,
+        "publishedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+        "assets": assets,
+    }
+    payload_str = json.dumps(payload_obj, ensure_ascii=False, separators=(",", ":"))
+    payload_file = LAN_STATE_DIR / "last-payload.json"
+    payload_file.write_bytes(payload_str.encode("utf-8"))
+
+    key_file = LAN_STATE_DIR / "ed25519-private.key"
+    pub_file = LAN_STATE_DIR / "ed25519-public.key"
+    r = run([Path(java_home) / "bin/java", signer, "sign", key_file, pub_file, payload_file], capture=True)
+    lines = [l.strip() for l in r.stdout.strip().splitlines() if l.strip()]
+    if len(lines) < 2:
+        die(f"局域网更新清单签名失败: {r.stdout} {r.stderr}")
+    envelope = {"payload": payload_str, "signature": lines[1]}
+    manifest_path = manifest_dir / "stable.json"
+    manifest_path.write_text(json.dumps(envelope, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+
+    back = json.loads(manifest_path.read_text(encoding="utf-8"))
+    parsed = json.loads(back["payload"])
+    for key, a in parsed["assets"].items():
+        local_link = files_dir / a["path"]
+        if not local_link.is_file() or sha256_file(local_link) != a["sha256"]:
+            die(f"局域网更新包校验失败: {local_link}")
+    return manifest_path
+
+
+def start_lan_update_server(port):
+    log_f = open(LAN_SERVER_LOG, "ab")
+    try:
+        subprocess.Popen(
+            [sys.executable, str(ROOT / "scripts/serve_dist_temp.py"), "--port", str(port), "--minutes", "0"],
+            cwd=str(ROOT),
+            stdout=log_f,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+    finally:
+        log_f.close()
+
+    url = f"http://127.0.0.1:{port}/v1/manifest/stable.json"
+    for _ in range(50):
+        try:
+            with urllib.request.urlopen(url, timeout=2) as resp:
+                if resp.status == 200 and b"signature" in resp.read():
+                    return
+        except Exception:
+            pass
+        time.sleep(0.3)
+    die(f"局域网更新服务启动超时，请查看日志 {LAN_SERVER_LOG}")
+
+
+def build_flavor(edition, bt, env, dist, version_code, version_tag, lan_base_url, lan_public_key):
     cfg = FLAVORS[edition]
     label = cfg["label"]
     log(f"开始执行 Gradle {cfg['gradle_task']} ...")
-    run(["node", "scripts/gw.mjs", cfg["gradle_task"]], env=env)
+    run([
+        "node", "scripts/gw.mjs", cfg["gradle_task"],
+        f"-Pgugaart.versionCode={version_code}",
+        f"-Pgugaart.testTag={version_tag}",
+        f"-Pgugaart.lanUpdateBaseUrl={lan_base_url}",
+        f"-Pgugaart.lanUpdatePublicKey={lan_public_key}",
+    ], env=env)
 
     apk_dir = ROOT / cfg["apk_dir"]
     candidates = sorted(p for p in apk_dir.glob("*.apk") if not p.name.endswith("-listing.apk"))
@@ -255,6 +473,10 @@ def build_flavor(edition, bt, env, dist):
     badging = run([bt / "aapt2", "dump", "badging", out_apk], capture=True).stdout
     m_ver = re.search(r"versionName='([^']+)'", badging)
     ver = m_ver.group(1) if m_ver else "unknown"
+    m_vc = re.search(r"versionCode='(\d+)'", badging)
+    apk_vc = int(m_vc.group(1)) if m_vc else 0
+    if apk_vc != version_code:
+        die(f"APK versionCode={apk_vc} 与本次局域网构建号 {version_code} 不一致")
     m_pkg = re.search(r"package: name='([^']+)'", badging)
     pkg = m_pkg.group(1) if m_pkg else "unknown"
     if f"application-label:'{label}'" not in badging:
@@ -295,6 +517,9 @@ def build_flavor(edition, bt, env, dist):
         "edition": edition,
         "apk": str(final_apk),
         "versionName": ver,
+        "versionCode": apk_vc,
+        "sha256": sha256_file(final_apk),
+        "assetKey": cfg["asset_key"],
         "packageName": pkg,
         "sizeBytes": size_bytes,
         "sizeMB": round(size_bytes / 1e6, 2),
@@ -312,11 +537,21 @@ def main():
     parser = argparse.ArgumentParser(description="构建并校验适配 TCL 灵控桌面的 C2 电视精简包（默认 TVBox 版）")
     parser.add_argument("edition", nargs="?", default="tvbox", choices=["tvbox", "standard", "both"],
                         help="打包版本：tvbox（默认）、standard 或 both（两个都打）")
+    parser.add_argument("--port", type=int, default=18080, help="局域网更新服务端口，默认 18080")
+    parser.add_argument("--no-serve", action="store_true", help="打包后只生成局域网更新清单，不自动启动局域网服务")
     args = parser.parse_args()
     editions = ["tvbox", "standard"] if args.edition == "both" else [args.edition]
 
     preflight_source_check()
     java_home = find_java_home()
+    signer_java, lan_public_key = ensure_lan_signer(java_home)
+    version_code = next_version_code()
+    version_tag = f"r{version_code}"
+    ip = lan_ip()
+    lan_base_url = f"http://{ip}:{args.port}"
+    log(f"局域网更新配置：baseUrl={lan_base_url} versionCode={version_code} versionTag={version_tag}")
+    if ip == "127.0.0.1":
+        log("[WARN] 未探测到局域网 IP，baseUrl 回退为 127.0.0.1（电视将无法访问）")
     sdk = ensure_sdk(java_home)
     bt = find_build_tools(sdk)
     log(f"使用 JDK: {java_home}")
@@ -338,15 +573,39 @@ def main():
     for old in list(dist.glob("*.apk")) + list(dist.glob("*.idsig")):
         old.unlink()
 
+    summaries = []
     try:
         for edition in editions:
-            build_flavor(edition, bt, env, dist)
+            summaries.append(build_flavor(edition, bt, env, dist, version_code, version_tag, lan_base_url, lan_public_key))
     finally:
         if orig_props is None:
             if local_props.exists():
                 local_props.unlink()
         else:
             local_props.write_bytes(orig_props)
+
+    manifest_path = write_lan_update_manifest(dist, summaries, version_code, java_home, signer_java)
+    if not args.no_serve:
+        start_lan_update_server(args.port)
+    lan_info = {
+        "baseUrl": lan_base_url,
+        "manifestUrl": lan_base_url + "/v1/manifest/stable.json",
+        "localManifest": str(manifest_path),
+        "serverRunning": not args.no_serve,
+        "versionName": summaries[0]["versionName"],
+        "versionCode": version_code,
+        "packages": [
+            {
+                "edition": s["edition"],
+                "label": s["label"],
+                "apk": s["apk"],
+                "url": lan_base_url + "/v1/files/" + Path(s["apk"]).name,
+                "sizeMB": s["sizeMB"],
+            }
+            for s in summaries
+        ],
+    }
+    log("LAN_UPDATE_READY " + json.dumps(lan_info, ensure_ascii=False))
 
 
 if __name__ == "__main__":

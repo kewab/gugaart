@@ -3,6 +3,8 @@ package com.gugugaga.app.update
 import com.gugugaga.core.Transport
 import com.gugugaga.core.TransportRequest
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeout
 
 
@@ -61,7 +63,8 @@ class UpdateChecker(
         val res = try {
             withTimeout(timeoutMs) { transport.execute(TransportRequest(url, "GET", mapOf("Accept" to "application/json"), null, timeoutMs)) }
         } catch (e: CancellationException) {
-            throw e
+            currentCoroutineContext().ensureActive()
+            return UpdateCheck.Failed("连接更新服务器超时，请重试")
         } catch (_: Exception) {
 
             return UpdateCheck.Failed("连不上更新服务器")

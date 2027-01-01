@@ -80,10 +80,12 @@ android {
 
         applicationId = "com.gugugaga.art"
         targetSdk = libs.versions.androidTargetSdk.get().toInt()
-        versionCode = rootProject.extra["gugaartVersionCode"] as Int
+        versionCode = (findProperty("gugaart.versionCode") as String?)?.trim()?.toIntOrNull() ?: (rootProject.extra["gugaartVersionCode"] as Int)
 
         versionName = (rootProject.extra["gugaartVersion"] as String) + (findProperty("gugaart.testTag") as String?)?.let { "-$it" }.orEmpty()
 
+        buildConfigField("String", "LAN_UPDATE_BASE_URL", javaLiteral(providers.gradleProperty("gugaart.lanUpdateBaseUrl").orNull?.trim().orEmpty()))
+        buildConfigField("String", "LAN_UPDATE_PUBLIC_KEY", javaLiteral(providers.gradleProperty("gugaart.lanUpdatePublicKey").orNull?.trim().orEmpty()))
         buildConfigField("boolean", "AUDIT", auditOn.toString())
         buildConfigField("String", "TRAKT_CLIENT_ID", javaLiteral(providers.environmentVariable("TRAKT_CLIENT_ID").orNull?.trim()?.takeIf { it.isNotEmpty() } ?: envFileValue("TRAKT_CLIENT_ID").orEmpty()))
         buildConfigField("String", "TRAKT_CLIENT_SECRET", javaLiteral(providers.environmentVariable("TRAKT_CLIENT_SECRET").orNull?.trim()?.takeIf { it.isNotEmpty() } ?: envFileValue("TRAKT_CLIENT_SECRET").orEmpty()))

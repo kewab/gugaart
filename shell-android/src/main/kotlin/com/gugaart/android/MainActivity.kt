@@ -828,6 +828,27 @@ class MainActivity : ComponentActivity() {
         com.gugaart.ui.data.DevMockServers.urls = com.gugaart.ui.data.DevMockServers.fromMockAccountJson(BuildConfig.MOCK_ACCOUNT)
 
         com.gugaart.ui.data.ExtraStore.install(com.gugaart.ui.data.extraPlaceOf(this, "gugaart_extras"))
+
+        val lanUpdateBaseUrl = BuildConfig.LAN_UPDATE_BASE_URL.trim()
+        val lanUpdatePublicKey = BuildConfig.LAN_UPDATE_PUBLIC_KEY.trim()
+        val lanUpdateAssetKey = com.gugaart.ui.update.GithubUpdate.androidAssetKey(tv, BuildConfig.TVBOX_ENABLED)
+        val lanUpdateConfig = if (lanUpdateBaseUrl.isNotEmpty() && lanUpdatePublicKey.isNotEmpty()) {
+            com.gugugaga.app.update.UpdateConfig(
+                baseUrl = lanUpdateBaseUrl,
+                publicKeyB64 = lanUpdatePublicKey,
+                channel = "stable",
+                assetKey = lanUpdateAssetKey,
+                versionName = BuildConfig.VERSION_NAME,
+                versionCode = BuildConfig.VERSION_CODE,
+            )
+        } else null
+        val platformUpdateHost = com.gugugaga.app.update.AndroidUpdateHost(this, tv)
+        val lanUpdateHost = lanUpdateConfig?.let { cfg ->
+            object : com.gugugaga.app.update.UpdateHost by platformUpdateHost {
+                override val assetKey: String get() = cfg.assetKey
+            }
+        }
+
         return PlatformDeps(
             uiMode = if (tv) UiMode.Tv else UiMode.Phone,
             identity = ClientInfo(device = Build.MODEL ?: "Android", deviceId = deviceId, version = BuildConfig.VERSION_NAME),
@@ -880,17 +901,22 @@ class MainActivity : ComponentActivity() {
             reducedMotion = { systemReducedMotion() },
             productName = "gugaart",
 
-            updateHost = if (BuildConfig.DEBUG) null else com.gugaart.ui.update.GithubUpdate.wrap(
-                com.gugugaga.app.update.AndroidUpdateHost(this, tv),
-                com.gugaart.ui.update.GithubUpdate.androidAssetKey(tv, BuildConfig.TVBOX_ENABLED),
-            ),
-            updateConfig = if (BuildConfig.DEBUG) com.gugugaga.app.update.UpdateConfig(versionName = BuildConfig.VERSION_NAME, versionCode = BuildConfig.VERSION_CODE)
+            updateHost = when {
+                lanUpdateHost != null -> lanUpdateHost
+                BuildConfig.DEBUG -> null
+                else -> com.gugaart.ui.update.GithubUpdate.wrap(
+                    platformUpdateHost,
+                    com.gugaart.ui.update.GithubUpdate.androidAssetKey(tv, BuildConfig.TVBOX_ENABLED),
+                )
+            },
+            updateConfig = lanUpdateConfig ?: if (BuildConfig.DEBUG) com.gugugaga.app.update.UpdateConfig(versionName = BuildConfig.VERSION_NAME, versionCode = BuildConfig.VERSION_CODE)
             else com.gugaart.ui.update.GithubUpdate.config(
                 BuildConfig.VERSION_NAME,
                 BuildConfig.VERSION_CODE,
                 com.gugaart.ui.update.GithubUpdate.androidAssetKey(tv, BuildConfig.TVBOX_ENABLED),
             ),
-            updateTransport = if (BuildConfig.DEBUG) null else com.gugaart.ui.update.UpdateCheckTransport(com.gugugaga.core.KtorTransport(com.gugugaga.core.platformHttpClient())),
+            updateTransport = if (lanUpdateConfig != null) com.gugugaga.core.KtorTransport(com.gugugaga.core.platformHttpClient())
+            else if (BuildConfig.DEBUG) null else com.gugaart.ui.update.UpdateCheckTransport(com.gugugaga.core.KtorTransport(com.gugugaga.core.platformHttpClient())),
             meteredNetwork = {
                 runCatching { (getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager).isActiveNetworkMetered }.getOrDefault(false)
             },

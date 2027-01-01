@@ -66,12 +66,21 @@ python3 scripts/build_tcl_c2_package.py both       # 两个版本都打
 - `zipalign -f 4` 对齐、使用本机 Debug 证书纯 **v2** 签名（关闭 v1/v3/v4 和 `.idsig` 附带文件）；
 - 逐项验证签名、对齐、压缩完整性、`application-label`（TVBox 为「咕咕嘎嘎 TVBox」，标准版为「咕咕嘎嘎」）、`beidouui_icon` 存在、包内无冲突 `.webp` 图标、对应 `src/tvTvbox` 或 `src/tvStandard` 卡片哈希一致且小于 `220,000,000` 字节；
 - 清理旧 APK 后把成品放进 `dist/`（默认单版本只保留一个成品 APK：TVBox 文件名为 `gugaart-<versionName>-tv-tvbox-tcl-c2-arm-debug.apk`，标准版为 `gugaart-<versionName>-tv-tcl-c2-arm-debug.apk`；`both` 时保留这两个），并恢复执行前的 `local.properties`（原本没有则删除），保证工作区干净。
+- **局域网自动更新集成（默认开启）**：脚本每次自增 `versionCode`（持久化在 `~/.gugaart-lan-update/version-code.json`）并通过 `-Pgugaart.testTag=r<versionCode>` 生成如 `2.6.0-r20601` 的 `versionName`，同时注入 `-Pgugaart.lanUpdateBaseUrl=http://<Mac局域网IP>:18080` 与本地 Ed25519 公钥（密钥对在 `~/.gugaart-lan-update/`，由 JDK 17 原生生成与签名）。App 端检测到这两个 `BuildConfig` 字段非空时，即使 Debug 包也启用原生更新检查与 `PackageInstaller` 安装。打包后脚本自动生成 `dist/v1/manifest/stable.json`（Ed25519 签名清单）与 `dist/v1/files/<apk>` 硬链接，并自动以**常驻模式**（`--minutes 0`）启动 `scripts/serve_dist_temp.py`（已支持 HTTP Range 206 分块下载与 `Cache-Control: no-store`），可用 `--port` 改端口、`--no-serve` 只生成清单不启动服务。
+- 合并上游时若冲突，注意保留上述 `shell-android/build.gradle.kts`（`gugaart.versionCode` 覆盖、`LAN_UPDATE_*` BuildConfig）、`MainActivity.kt`（`lanUpdateConfig` / `lanUpdateHost` 分支）以及 `native/app/src/commonMain/kotlin/com/gugugaga/app/update/UpdateCheck.kt`（`CancellationException` 分支先 `ensureActive()`，将请求超时转为 `UpdateCheck.Failed` 而非 rethrow，防止状态永久卡在 `Checking` 无法再次检查）中的局域网更新相关改动。
 
 ### 5. 汇报
 
 - 给出 `dist/` 成品 APK 路径、精确大小（MB 和字节数）、版本号、包名（`.debug` 包可与电视正式版共存；同证书同包名后续可直接覆盖升级）。
-- **打包完成后默认立即开启局域网共享**（无需用户另行要求）：用后台任务运行 `python3 scripts/serve_dist_temp.py`（前台常驻脚本，需 `run_in_background=true`；默认端口 `18080`、10 分钟自动退出、重复启动只保留最新实例），确认启动日志后把 `http://<局域网IP>:18080/<文件名>` 下载链接一并汇报给用户（Kimi Code Remote Control 手机端无法直接用 `file://` 下载本机大文件）。若用户明确表示不需要共享或下完了，用 TaskStop 提前关闭。
+- **局域网共享 / 更新服务已由打包脚本自动启动**：脚本末尾会输出 `LAN_UPDATE_READY`（含局域网下载与更新地址），此时**不要再手动另起默认 10 分钟退出的 `serve_dist_temp.py` 实例**，以免顶掉常驻服务导致电视后续检查更新失败。直接把 `http://<局域网IP>:18080/<文件名>` 下载链接汇报给用户即可。若用户明确不需要服务或要停止它，停止监听 `18080` 端口的进程即可（`lsof -tiTCP:18080 -sTCP:LISTEN | xargs kill`），日志在 `/tmp/gugaart-serve-dist.log`。
+- **电视端使用局域网更新**：首次需在电视上手动安装一次带局域网更新功能的包（旧包未开启更新）；之后在电视「设置 → 检查更新 → 检查」（或 24 小时间隔外的冷启动自动检查）即可发现局域网新版本并覆盖安装，首次安装需在系统弹窗允许「安装未知来源应用」。若 Mac 局域网 IP 变化，重新打包即可把新 IP 写进新包；旧包则需等 IP 恢复或重打后更新。
 - 简述本次上游更新内容、是否发生冲突以及如何保留了 C2 图标与中文应用名。完成后不要擅自推送远程。
+
+### 6. 局域网更新与电视真机排障约定
+
+- **原生更新模块接口约束**：TVBox 的 `assetKey` 必须是 `android-tv-tvbox`；`UpdateController` 优先按 `host.assetKey` 匹配 asset，覆盖 `assetKey` 时必须同时覆盖 `UpdateHost`（当前用接口委托实现），只改 `UpdateConfig.assetKey` 会找不到包。局域网检查不得直接用默认参数的 `UpdateCheckTransport`（默认拿 GitHub 公钥做校验排序会拒绝局域网清单），当前直连用 `KtorTransport(platformHttpClient())`。`both` 同次打出的多个 flavor 必须共用一个 `versionCode`（清单顶层只有一个 `versionCode`）。
+- **电视 ADB 安装限制**：用户的 TCL 85T7G（`tcl_mt5879_cn`）上，实测 `adb install -r`（含 `-i com.tcl.appmarket2`）会被系统拒绝 `INSTALL_FAILED_VERIFICATION_FAILURE`（与上游 README 的通用说明不同），不得反复尝试 ADB 推包安装；首次装包走 `com.tcl.appmarket2` 手动安装或应用内更新安装。电视无线 ADB（5555）需用户在电视弹窗授权；TVBox 版包名为 `com.gugugaga.art.tv.tvbox.debug`，与标准版独立并存。
+- **更新排障顺序**：先看 Mac `/tmp/gugaart-serve-dist.log` 是否有来自**电视自身 IP** 的 `GET /v1/manifest/stable.json`（下载日志里的来源 IP 可能是手机/电脑，需先核对）；请求未到 Mac 时，用只读 ADB 命令查真机状态：`uiautomator dump` 看屏幕文字（用完删 `/sdcard/ui.xml`），`run-as <pkg> cat shared_prefs/gugaart_local.xml` 看 `gugu.update.v1` 的 `lastCheckAt/lastResult`。若旧包卡在「检查中…」，可用 `am force-stop <pkg>` 清内存态后手动点「检查」（`lastCheckAt` 已持久化，24h 内冷启动不会自动重查）。不要用盲方向键模拟导航（易误触进搜索/播放页），优先请用户用遥控器点目标项，或按 `uiautomator` 坐标精确 `input tap`。
 
 ---
 
