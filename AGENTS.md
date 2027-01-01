@@ -69,7 +69,8 @@ python3 scripts/build_tcl_c2_package.py both       # 两个版本都打
 
 ### 5. 汇报
 
-- 给出 `dist/` 成品 APK 路径、精确大小（MB 和字节数）、版本号、包名（`.debug` 包可与电视正式版共存；同证书同包名后续可直接覆盖升级）。若用户要通过手机下载 APK，注意 Kimi Code Remote Control 手机端无法直接用 `file://` 下载本机大文件；同 Wi-Fi 下用 `python3 scripts/serve_dist_temp.py` 共享 `dist/`（默认端口 `18080`、20 分钟自动退出、重复启动只保留最新实例），把输出的 `http://<局域网IP>:18080/<文件名>` 发给用户，下完也可用 TaskStop 提前关闭。
+- 给出 `dist/` 成品 APK 路径、精确大小（MB 和字节数）、版本号、包名（`.debug` 包可与电视正式版共存；同证书同包名后续可直接覆盖升级）。
+- **打包完成后默认立即开启局域网共享**（无需用户另行要求）：用后台任务运行 `python3 scripts/serve_dist_temp.py`（前台常驻脚本，需 `run_in_background=true`；默认端口 `18080`、20 分钟自动退出、重复启动只保留最新实例），确认启动日志后把 `http://<局域网IP>:18080/<文件名>` 下载链接一并汇报给用户（Kimi Code Remote Control 手机端无法直接用 `file://` 下载本机大文件）。若用户明确表示不需要共享或下完了，用 TaskStop 提前关闭。
 - 简述本次上游更新内容、是否发生冲突以及如何保留了 C2 图标与中文应用名。完成后不要擅自推送远程。
 
 ---
