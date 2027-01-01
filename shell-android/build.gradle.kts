@@ -122,7 +122,7 @@ android {
             dimension = "edition"
             isDefault = true
             buildConfigField("boolean", "TVBOX_ENABLED", "false")
-            manifestPlaceholders["appLabel"] = "gugaart"
+            manifestPlaceholders["appLabel"] = "咕咕嘎嘎"
         }
 
 
@@ -130,7 +130,7 @@ android {
             dimension = "edition"
             applicationIdSuffix = ".tvbox"
             buildConfigField("boolean", "TVBOX_ENABLED", "true")
-            manifestPlaceholders["appLabel"] = "gugaart TVBox"
+            manifestPlaceholders["appLabel"] = "咕咕嘎嘎 TVBox"
         }
     }
 
