@@ -64,9 +64,9 @@ def lan_ip():
 
 
 def main():
-    parser = argparse.ArgumentParser(description="临时共享 dist/ 目录：默认 20 分钟自动退出，重复启动只保留最新实例")
+    parser = argparse.ArgumentParser(description="临时共享 dist/ 目录：默认 10 分钟自动退出，重复启动只保留最新实例")
     parser.add_argument("--port", type=int, default=18080)
-    parser.add_argument("--minutes", type=float, default=20.0, help="自动退出分钟数，默认 20")
+    parser.add_argument("--minutes", type=float, default=10.0, help="自动退出分钟数，默认 10")
     args = parser.parse_args()
 
     DIST.mkdir(exist_ok=True)
